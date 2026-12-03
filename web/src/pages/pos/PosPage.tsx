@@ -1,5 +1,5 @@
 import { useSearchParams } from 'react-router-dom';
-import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Search, Plus, Minus, Trash2, CreditCard, Banknote, Smartphone,
@@ -60,22 +60,7 @@ const fmtUSD = (n: number) =>
 // ── Component ──────────────────────────────────────────────────────────────
 export default function PosPage() {
   const { t } = useTranslation();
-  const { shopId, shops, user } = useAuthStore();
-
-  // ── Recording a past day's sale (owner only) ───────────────────────────────
-  // '' means today. The server enforces the same rules: owner only, at most a
-  // week back, never ahead, and the sale is marked as entered later.
-  const isOwner = user?.role === 'ACCOUNT_OWNER';
-  const [saleDate, setSaleDate] = useState('');
-  const pastDays = useMemo(() => {
-    const ymd = (d: Date) => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
-    const label = (d: Date) => d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-    return Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(Date.now() - (i + 1) * 86_400_000);
-      return { value: ymd(d), label: (i === 0 ? 'Yesterday, ' : '') + label(d) };
-    });
-  }, []);
-  const saleDateLabel = pastDays.find(d => d.value === saleDate)?.label;
+  const { shopId, shops } = useAuthStore();
   const qc = useQueryClient();
   const searchRef = useRef<HTMLInputElement>(null);
   const customerDropdownRef = useRef<HTMLDivElement>(null);
@@ -400,7 +385,6 @@ export default function PosPage() {
       customerId:    selectedCustomer?.id,
       customerName:  selectedCustomer ? undefined : ((splitMode ? splitBalance > 0 : paymentMethod === 'DEBIT') ? undefined : customerQuery.trim() || undefined),
       customerTin:   customerTin.trim() || undefined,
-      saleDate:      saleDate || undefined,
     }),
     onSuccess: (res) => {
       saleFeedback();
@@ -841,24 +825,6 @@ export default function PosPage() {
               <input type="text" value={customerTin} onChange={e => setCustomerTin(e.target.value)}
                 placeholder="Customer TIN (optional)" className="input text-xs py-1.5 font-mono" />
             </div>
-
-            {/* Owner only: record a sale for an earlier day. */}
-            {isOwner && (
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-bold text-stone-400 shrink-0 w-8">DATE</span>
-                <select value={saleDate} onChange={e => setSaleDate(e.target.value)}
-                  aria-label="Sale date"
-                  className={`input text-xs py-1.5 ${saleDate ? 'border-amber-400 text-amber-800' : ''}`}>
-                  <option value="">Today</option>
-                  {pastDays.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
-                </select>
-              </div>
-            )}
-            {saleDate && (
-              <p role="status" className="text-[11px] leading-snug rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-2.5 py-1.5">
-                Recording this sale for <b>{saleDateLabel}</b>. It will count in that day's sales and be marked as entered later.
-              </p>
-            )}
 
             {/* Split / partial payment toggle */}
             <button type="button" onClick={() => setSplitMode(m => !m)}

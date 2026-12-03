@@ -31,6 +31,7 @@ export function allPages(t: T): PageDef[] {
     { path: '/pos/transactions',          label: t('nav.sales'),            group: t('nav.sales') },
     { path: '/pos/debts',                 label: t('nav.debts'),            group: t('nav.sales') },
     { path: '/pos/voids',                 label: t('nav.voidedSales'),      group: t('nav.sales') },
+    { path: '/pos/past-sales',            label: t('nav.pastSales'),        group: t('nav.sales'), owner: true },
     { path: '/invoices/new',              label: 'New invoice',             group: 'Invoices' },
     { path: '/invoices',                  label: 'Invoices',                group: t('nav.sales') },
     { path: '/orders',                    label: 'Online Orders',           group: t('nav.sales') },

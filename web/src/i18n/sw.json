@@ -101,7 +101,8 @@
     "businessSettings": "Mipangilio ya Biashara",
     "timeclock": "Saa za Kazi",
     "expenses": "Matumizi",
-    "salesCalendar": "Kalenda ya mauzo"
+    "salesCalendar": "Kalenda ya mauzo",
+    "pastSales": "Rekodi mauzo ya nyuma"
   },
   "sidebar": {
     "changePassword": "Badilisha Nenosiri",
@@ -1318,5 +1319,33 @@
     "per": "kwa {{unit}}",
     "orderFrom": "Agiza kutoka {{shop}}",
     "visitShop": "Tembelea duka"
+  },
+  "pastSales": {
+    "title": "Rekodi mauzo ya nyuma",
+    "subtitle": "Mauzo yaliyofanyika siku iliyopita bila kuingizwa wakati huo. Mmiliki pekee, hadi siku 7 nyuma.",
+    "yesterday": "Jana",
+    "whichDay": "1. Ziliuzwa siku gani?",
+    "notice": "Kila kinachohifadhiwa hapa kinahesabiwa kama kimeuzwa {{day}}, na kinawekwa alama ya kuingizwa baadaye.",
+    "whatSold": "2. Kilichouzwa",
+    "searchProduct": "Tafuta bidhaa ya kuongeza…",
+    "empty": "Ongeza bidhaa zilizouzwa, na idadi na bei.",
+    "product": "Bidhaa",
+    "qty": "Idadi",
+    "price": "Bei",
+    "lineTotal": "Jumla",
+    "howPaid": "3. Ililipwa vipi",
+    "method": {
+      "CASH": "Taslimu",
+      "MOBILE_MONEY": "Pesa ya simu",
+      "CARD": "Kadi"
+    },
+    "note": "Maelezo (si lazima)",
+    "save": "Hifadhi mauzo ya {{day}}",
+    "saving": "Inahifadhi…",
+    "saved": "Mauzo yamerekodiwa kwa {{day}}",
+    "recordedFor": "Yaliyorekodiwa baadaye kwa {{day}}",
+    "noneYet": "Bado hakuna kilichorekodiwa kwa siku hii.",
+    "enteredOn": "Imeingizwa {{when}}",
+    "ownerOnly": "Mmiliki pekee ndiye anaweza kurekodi mauzo ya siku iliyopita."
   }
 }

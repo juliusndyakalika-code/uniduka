@@ -101,7 +101,8 @@
     "businessSettings": "Business Settings",
     "timeclock": "Timeclock",
     "expenses": "Expenses",
-    "salesCalendar": "Sales calendar"
+    "salesCalendar": "Sales calendar",
+    "pastSales": "Record past sales"
   },
   "sidebar": {
     "changePassword": "Change Password",
@@ -1318,5 +1319,33 @@
     "per": "per {{unit}}",
     "orderFrom": "Order from {{shop}}",
     "visitShop": "Visit the shop"
+  },
+  "pastSales": {
+    "title": "Record past sales",
+    "subtitle": "Sales made on an earlier day that were not entered then. Owner only, up to 7 days back.",
+    "yesterday": "Yesterday",
+    "whichDay": "1. Which day were these sold?",
+    "notice": "Everything saved here counts as sold on {{day}}, and is marked as entered later.",
+    "whatSold": "2. What was sold",
+    "searchProduct": "Search a product to add…",
+    "empty": "Add the products sold, with the quantity and price.",
+    "product": "Product",
+    "qty": "Qty",
+    "price": "Price",
+    "lineTotal": "Total",
+    "howPaid": "3. How was it paid",
+    "method": {
+      "CASH": "Cash",
+      "MOBILE_MONEY": "Mobile money",
+      "CARD": "Card"
+    },
+    "note": "Note (optional)",
+    "save": "Save sale for {{day}}",
+    "saving": "Saving…",
+    "saved": "Sale recorded for {{day}}",
+    "recordedFor": "Recorded later for {{day}}",
+    "noneYet": "Nothing recorded for this day yet.",
+    "enteredOn": "Entered {{when}}",
+    "ownerOnly": "Only the owner can record sales for an earlier day."
   }
 }

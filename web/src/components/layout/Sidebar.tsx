@@ -6,7 +6,7 @@ import {
   BarChart2, TrendingUp, Settings, LogOut, Store, ChevronDown, Plus,
   Layers, Star, Wrench, Utensils, Wine, Scissors, Stethoscope,
   Hotel as HotelIcon, ShoppingBag, Building2, X, Check, Loader2, Clock, Trash2, Handshake,
-  ArrowUpDown, ClipboardList, ChefHat, Percent, BedDouble, KeyRound, Languages, Wallet, Truck, ReceiptText, Globe, Inbox, FileText, HandCoins, CreditCard, CalendarDays, BookOpen, PanelLeftClose } from 'lucide-react';
+  ArrowUpDown, ClipboardList, ChefHat, Percent, BedDouble, KeyRound, Languages, Wallet, Truck, ReceiptText, Globe, Inbox, FileText, HandCoins, CreditCard, CalendarDays, BookOpen, PanelLeftClose, CalendarClock } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '../../store/authStore';
 import api from '../../api/client';
@@ -441,6 +441,7 @@ export default function Sidebar({ open, onClose, sessionSecs }: Props) {
                     <NavItem to="/pos/transactions" icon={<ReceiptText size={14} />} label="Transactions" />
                     <NavItem to="/pos/debts"        icon={<Clock size={14} />}       label={t('nav.debts')} />
                     <NavItem to="/pos/voids"        icon={<Trash2 size={14} />}      label={t('nav.voidedSales')} />
+                    <NavItem to="/pos/past-sales"   icon={<CalendarClock size={14} />} label={t('nav.pastSales')} />
                   </>
                 )}
                 {/* Every business type bills someone — hotels invoice corporate stays */}

@@ -82,6 +82,7 @@ const PlatformPlans        = lazy(() => import('./pages/platform/PlatformPlans')
 const PlatformTemplates    = lazy(() => import('./pages/platform/PlatformTemplates'));
 const PlatformErrors       = lazy(() => import('./pages/platform/PlatformErrors'));
 const PlatformImages       = lazy(() => import('./pages/platform/PlatformImages'));
+const PastSalesPage        = lazy(() => import('./pages/pos/PastSalesPage'));
 
 export default function App() {
   const [loading, setLoading] = useState(true);
@@ -151,6 +152,7 @@ export default function App() {
               <Route path="/pos"        element={<PosPage />} />
               <Route path="/pos/debts"  element={<DebtsPage />} />
               <Route path="/pos/voids"  element={<VoidsPage />} />
+              <Route path="/pos/past-sales" element={<PastSalesPage />} />
               <Route path="/pos/transactions" element={<TransactionsPage />} />
               {/* Cashiers fulfil orders, so this is not owner-only */}
               <Route path="/orders" element={<OnlineOrdersPage />} />
