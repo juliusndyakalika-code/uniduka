@@ -802,6 +802,11 @@ model Transaction {
   // than at sale time, so numbers are only consumed when actually needed.
   taxInvoiceNo String?
   taxInvoiceAt DateTime?
+  // Set only when the sale was recorded after the day it belongs to (an owner
+  // entering yesterday's forgotten sales). createdAt is then the day it counts
+  // for in every report; this is the moment it was actually typed in, so a
+  // backdated sale can always be told apart from one made on the day.
+  enteredAt    DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 

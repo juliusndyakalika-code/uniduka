@@ -17,7 +17,7 @@ interface StaffStat {
 interface TxItem { name: string; quantity: number; unitPrice: number; unitLabel: string; discountPct: number; lineTotal: number; costPrice: number; }
 interface Tx {
   id: string; receiptNo: string; total: number; subtotal: number; discountAmount: number;
-  createdAt: string; status: string;
+  createdAt: string; enteredAt?: string | null; status: string;
   payments: { method: string; amount: number }[];
   items: TxItem[];
   customer?: { fullName: string } | null;
@@ -413,6 +413,10 @@ function SellerRow({ stat, rank, share, from, to, shopId, isHotel }: SellerRowPr
                           <td className="py-2 pr-3 font-mono text-stone-700">
                             {tx.receiptNo}
                             {tx.status === 'VOIDED' && <span className="ml-1 text-[10px] bg-red-100 text-red-600 rounded px-1">VOID</span>}
+                            {tx.enteredAt && (
+                        <span title={`Entered ${new Date(tx.enteredAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}
+                          className="ml-1 text-[10px] bg-amber-100 text-amber-800 rounded px-1 font-sans">Entered later</span>
+                      )}
                           </td>
                           <td className="py-2 pr-3 text-stone-500 whitespace-nowrap">
                             {new Date(tx.createdAt).toLocaleString('en-TZ', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}

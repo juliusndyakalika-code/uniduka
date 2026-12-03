@@ -14,7 +14,7 @@ import { PageLoader } from '../../components/ui/Loader';
 
 interface Tx {
   id: string; receiptNo: string; total: number; subtotal: number; discountAmount: number;
-  status: string; createdAt: string; cashierName?: string | null;
+  status: string; createdAt: string; enteredAt?: string | null; cashierName?: string | null;
   customerName?: string | null;
   customer?: { fullName: string } | null;
   payments: { method: string; amount: number }[];
@@ -324,7 +324,11 @@ export default function TransactionsPage() {
                           {new Date(tx.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
                         </span>
                       </td>
-                      <td className="font-mono text-xs font-medium text-stone-800">{tx.receiptNo}</td>
+                      <td className="font-mono text-xs font-medium text-stone-800">{tx.receiptNo}
+                      {tx.enteredAt && (
+                        <span title={`Entered ${new Date(tx.enteredAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}
+                          className="ml-1 text-[10px] bg-amber-100 text-amber-800 rounded px-1 font-sans">Entered later</span>
+                      )}</td>
                       <td className="text-xs text-stone-600 max-w-[140px] truncate">{custName(tx)}</td>
                       <td className="text-xs text-stone-500">{tx.cashierName || '—'}</td>
                       <td className="text-xs text-stone-600">{payLabel(tx)}</td>

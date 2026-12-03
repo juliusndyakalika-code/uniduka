@@ -8,6 +8,9 @@ import * as tz from '../../utils/tz';
 
 const shop = (req: AuthRequest) => req.user!.shopId!;
 
+/** How far back an owner may record a forgotten sale. */
+const MAX_BACKDATE_DAYS = 7;
+
 function receiptNo() { return `RCP-${Date.now()}-${Math.random().toString(36).slice(2,6).toUpperCase()}`; }
 
 /** The shop's IANA timezone, used to resolve calendar-date filters. */
@@ -17,9 +20,34 @@ async function shopTimezone(shopId: string): Promise<string> {
 }
 
 export async function createTransaction(req: AuthRequest, res: Response) {
-  const { items, payments, customerId, customerName: rawCustomerName, registerId, tableNo, coverCount, rxRef, tabId, note, discountAmount = 0, customerTin } = req.body;
+  const { items, payments, customerId, customerName: rawCustomerName, registerId, tableNo, coverCount, rxRef, tabId, note, discountAmount = 0, customerTin, saleDate } = req.body;
 
   if (!items?.length || !payments?.length) return R.badRequest(res, 'items and payments are required');
+
+  // ── Recording a past day's sale ──────────────────────────────────────────
+  // An owner who forgot to enter yesterday's sales can record them against
+  // that day. Owner only, at most a week back, never ahead, and always marked:
+  // createdAt is the day the sale counts for, enteredAt the real moment it
+  // was typed. Backdating is also how sales get moved between days, so it is
+  // never silent.
+  let backdatedTo: Date | null = null;
+  if (saleDate) {
+    const zone = await shopTimezone(shop(req));
+    const today = tz.ymdInTz(new Date(), zone);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(saleDate))) return R.badRequest(res, 'Sale date must be a date');
+    if (saleDate !== today) {
+      if (req.user!.role !== 'ACCOUNT_OWNER') return R.forbidden(res, 'Only the owner can record a sale for an earlier day.');
+      if (saleDate > today) return R.badRequest(res, 'A sale cannot be dated in the future.');
+      const dayStart = tz.startOfDateString(saleDate, zone);
+      const todayStart = tz.startOfDateString(today, zone);
+      const daysBack = Math.round((todayStart.getTime() - dayStart.getTime()) / 86_400_000);
+      if (daysBack > MAX_BACKDATE_DAYS) {
+        return R.badRequest(res, `Sales can be recorded up to ${MAX_BACKDATE_DAYS} days back.`);
+      }
+      // Same time of day as now, on that date, so the sale sits inside it.
+      backdatedTo = new Date(dayStart.getTime() + (Date.now() - todayStart.getTime()));
+    }
+  }
 
   // Calculate totals
   let subtotal = 0;
@@ -74,8 +102,11 @@ export async function createTransaction(req: AuthRequest, res: Response) {
   const tx = await prisma.$transaction(async (db) => {
     const sale = await db.transaction.create({
       data: {
-        shopId: shop(req), cashierId: req.user!.sub, customerId, registerId, tableNo, coverCount,
+        shopId: shop(req), cashierId: req.user!.sub, customerId, tableNo, coverCount,
+        // A past day's sale is not part of today's till session.
+        registerId: backdatedTo ? undefined : registerId,
         rxRef, tabId, note,
+        ...(backdatedTo && { createdAt: backdatedTo, enteredAt: new Date() }),
         customerName: rawCustomerName?.trim() || undefined,
         customerTin:  customerTin || undefined,
         subtotal, discountAmount, taxAmount, total,
@@ -89,7 +120,7 @@ export async function createTransaction(req: AuthRequest, res: Response) {
     // Deduct stock — FIFO across inventory rows so multi-row products
     // don't get decremented once per row (which caused negative stock).
     for (const item of txItems) {
-      await db.stockMovement.create({ data: { shopId: shop(req), productId: item.productId, type: 'SALE', quantity: -item.quantity, reference: sale.id, userId: req.user!.sub } });
+      await db.stockMovement.create({ data: { shopId: shop(req), productId: item.productId, type: 'SALE', quantity: -item.quantity, reference: sale.id, userId: req.user!.sub, ...(backdatedTo && { createdAt: backdatedTo }) } });
       let remaining = item.quantity;
       const rows = await db.inventoryItem.findMany({
         where: { shopId: shop(req), productId: item.productId },
@@ -109,7 +140,7 @@ export async function createTransaction(req: AuthRequest, res: Response) {
 
     // Update customer spend
     if (customerId) {
-      await db.customer.update({ where: { id: customerId }, data: { totalSpend: { increment: total }, visitCount: { increment: 1 }, lastVisitAt: new Date() } });
+      await db.customer.update({ where: { id: customerId }, data: { totalSpend: { increment: total }, visitCount: { increment: 1 }, lastVisitAt: backdatedTo ?? new Date() } });
     }
 
     return sale;
@@ -120,8 +151,9 @@ export async function createTransaction(req: AuthRequest, res: Response) {
     timeout: 15_000,
   });
 
-  // Emit to KDS if restaurant/cafe
-  io.to(`shop:${shop(req)}`).emit('new_order', { txId: tx.id, tableNo, items: txItems });
+  // Emit to KDS if restaurant/cafe. Not for a past day's sale: nothing is to
+  // be cooked.
+  if (!backdatedTo) io.to(`shop:${shop(req)}`).emit('new_order', { txId: tx.id, tableNo, items: txItems });
 
   return R.created(res, tx);
 }
