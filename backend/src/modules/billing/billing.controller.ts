@@ -451,3 +451,64 @@ function slim(p: {
     expiresAfter: p.expiresAfter, createdAt: p.createdAt, completedAt: p.completedAt,
   };
 }
+
+// ─── RECONCILIATION ──────────────────────────────────────────────────────────
+
+/**
+ * Asks SplashPay about every payment still waiting, so a paid subscription
+ * switches on whether or not anything else noticed.
+ *
+ * Two signals were meant to settle a payment, and both can be missing:
+ *
+ *   The webhook, which depends on the callback URL set in SplashPay's own
+ *   dashboard. None arrived at all from November, so a wrong or missing URL
+ *   there silently left every payment pending.
+ *
+ *   The payment screen's status checks, which only run while that page is
+ *   open. Approving the prompt on a phone takes the owner out of the
+ *   browser, and on iPhone the page stopped checking after two tries, ten
+ *   seconds in, long before anyone could have approved it.
+ *
+ * Kivution Jeans paid on 2 December and stayed locked out for exactly that
+ * reason. This runs on the server every two minutes, for payments up to two
+ * days old, so the outcome no longer depends on either. applyResult is
+ * idempotent (appliedAt), so overlapping with a webhook or a poll is safe.
+ */
+const RECONCILE_EVERY_MS = 2 * 60_000;
+const RECONCILE_WINDOW_MS = 48 * 3_600_000;
+
+export async function reconcilePendingPayments(): Promise<{ checked: number; settled: number }> {
+  const pending = await prisma.subscriptionPayment.findMany({
+    where: {
+      status: { in: ['PENDING', 'PROCESSING'] },
+      appliedAt: null,
+      createdAt: { gte: new Date(Date.now() - RECONCILE_WINDOW_MS) },
+    },
+    orderBy: { createdAt: 'asc' },
+    take: 25,
+    select: { reference: true, status: true },
+  });
+
+  let settled = 0;
+  for (const p of pending) {
+    try {
+      const live = await checkStatus(p.reference);
+      if (!live.status) continue;
+      const mapped = mapStatus(live.status);
+      if (mapped === p.status) continue;
+      await applyResult(p.reference, mapped, { providerReference: live.providerReference });
+      logger.info(`Payment ${p.reference} reconciled with SplashPay: ${p.status} -> ${mapped}`);
+      settled++;
+    } catch (err) {
+      logger.error(`Reconciling payment ${p.reference} failed: ${(err as Error).message}`);
+    }
+  }
+  return { checked: pending.length, settled };
+}
+
+export function startPaymentReconciliation() {
+  const run = () => reconcilePendingPayments().catch(err =>
+    logger.error(`Payment reconciliation sweep failed: ${(err as Error).message}`));
+  setTimeout(run, 20_000).unref();          // soon after boot, so a deploy settles a backlog
+  setInterval(run, RECONCILE_EVERY_MS).unref();
+}

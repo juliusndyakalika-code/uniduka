@@ -13,6 +13,7 @@ import { connectDB } from './core/prisma';
 import { startNoticeScheduler } from './core/notices';
 import { startReportScheduler } from './core/reportScheduler';
 import { startImageReview } from './core/moderation';
+import { startPaymentReconciliation } from './modules/billing/billing.controller';
 import { connectRedis } from './core/redis';
 import { globalLimiter } from './core/limiter';
 import { installSocketAuth } from './core/socketAuth';
@@ -246,6 +247,7 @@ process.on('unhandledRejection', (reason) => {
     startReportScheduler();
     startErrorLogRetention();
     startImageReview();
+    startPaymentReconciliation();
   });
 })();
 
