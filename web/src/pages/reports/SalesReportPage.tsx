@@ -8,6 +8,7 @@ import { printReceipt } from '../../utils/printReceipt';
 import api from '../../api/client';
 import { useAuthStore } from '../../store/authStore';
 import { useTranslation } from 'react-i18next';
+import VoidRefundNotice, { PaidOnSaleWarning, type VoidResult } from '../../components/pos/VoidRefundNotice';
 import { useDataTable, TableSearch, SortableTh, TablePagination } from '../../components/ui/DataTable';
 
 const REPORT_TABS = [
@@ -61,6 +62,12 @@ interface Tx {
 const PIE_COLORS = ['#a66624', '#14b8a6', '#3b82f6', '#f59e0b', '#6b7280'];
 function fmt(n: number) {
   return new Intl.NumberFormat('sw-TZ', { style: 'currency', currency: 'TZS', currencyDisplay: 'code', maximumFractionDigits: 0 }).format(n);
+}
+/** Money actually taken on a sale, capped at its total (cash may include change). */
+function paidOn(tx?: Tx): number {
+  if (!tx) return 0;
+  const paid = (tx.payments ?? []).filter(p => p.method !== 'DEBIT').reduce((s, p) => s + p.amount, 0);
+  return Math.min(paid, tx.total);
 }
 function txProfit(tx: Tx): number {
   return tx.items.reduce((s, i) => {
@@ -123,13 +130,16 @@ function DayRow({ day, shopId, pmFilter, period, isHotel }: DayRowProps) {
   const [voidingId, setVoidingId]       = useState<string | null>(null);
   const [voidReason, setVoidReason]     = useState('');
   const [voidErr, setVoidErr]           = useState('');
+  const [voidResult, setVoidResult]     = useState<VoidResult | null>(null);
   const qc = useQueryClient();
 
   const { mutate: doVoid, isPending: voiding } = useMutation({
     mutationFn: ({ id, reason }: { id: string; reason: string }) =>
       api.post(`/pos/transactions/${id}/void`, { reason: reason || 'Voided from sales report' }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       setVoidingId(null); setVoidReason(''); setVoidErr('');
+      const data = res.data.data as VoidResult;
+      if (data?.refundDue > 0) setVoidResult(data);
       qc.invalidateQueries({ queryKey: ['day-txns'] });
       qc.invalidateQueries({ queryKey: ['sales-report'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
@@ -399,6 +409,8 @@ function DayRow({ day, shopId, pmFilter, period, isHotel }: DayRowProps) {
                   </tfoot>
                 </table>
 
+                {voidResult && <VoidRefundNotice result={voidResult} onClose={() => setVoidResult(null)} />}
+
                 {/* Void confirmation modal */}
                 {voidingId && (
                   <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
@@ -411,6 +423,7 @@ function DayRow({ day, shopId, pmFilter, period, isHotel }: DayRowProps) {
                       <p className="text-xs text-stone-500 mb-4">
                         Stock will be restored and the sale excluded from revenue. Cannot be undone.
                       </p>
+                      <PaidOnSaleWarning amount={paidOn(txns.find(t => t.id === voidingId))} />
                       <div className="mb-3">
                         <label className="label">{t('reports.voidReason')}</label>
                         <input className="input text-xs" placeholder="e.g. Wrong item, entry error"

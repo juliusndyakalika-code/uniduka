@@ -6,6 +6,7 @@ import api from '../../api/client';
 import { useAuthStore } from '../../store/authStore';
 import { TableSearch } from '../../components/ui/DataTable';
 import { printHtmlInline } from '../../utils/printReceipt';
+import VoidRefundNotice, { PaidOnSaleWarning, type VoidResult } from '../../components/pos/VoidRefundNotice';
 
 interface Settlement { method: string; amount: number; reference?: string; providerName?: string; createdAt: string; }
 interface DebtItem { name: string; quantity: number; unitPrice: number; lineTotal: number; unitLabel?: string; }
@@ -98,6 +99,7 @@ export default function DebtsPage() {
   // Void state
   const [voidingDebt, setVoidingDebt] = useState<Debt | null>(null);
   const [voidReason, setVoidReason]   = useState('');
+  const [voidResult, setVoidResult]   = useState<VoidResult | null>(null);
   const [voidError, setVoidError]     = useState('');
 
   const { data: allDebts = [], isLoading } = useQuery<Debt[]>({
@@ -133,9 +135,11 @@ export default function DebtsPage() {
   const { mutate: doVoid, isPending: voiding } = useMutation({
     mutationFn: ({ id, reason }: { id: string; reason: string }) =>
       api.post(`/pos/transactions/${id}/void`, { reason }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['debts'] });
       setVoidingDebt(null); setVoidReason(''); setVoidError('');
+      const data = res.data.data as VoidResult;
+      if (data?.refundDue > 0) setVoidResult(data);
     },
     onError: (e: unknown) =>
       setVoidError((e as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Failed to void'),
@@ -295,7 +299,7 @@ export default function DebtsPage() {
                   <div className="border-t border-stone-100 divide-y divide-stone-100">
                     {group.debts.map(debt => {
                       const txOpen = expandedTx.has(debt.id);
-                      const canVoid = isOwner && debt.paidAmount === 0;
+                      const canVoid = isOwner;
                       return (
                         <div key={debt.id}>
                           <div
@@ -355,8 +359,7 @@ export default function DebtsPage() {
                                   <Clock size={12} /> Settle
                                 </button>
                               )}
-                              {isOwner && (
-                                canVoid ? (
+                              {canVoid && (
                                   <button
                                     onClick={() => { setVoidingDebt(debt); setVoidReason(''); setVoidError(''); }}
                                     className="flex items-center gap-1 text-xs font-semibold text-red-500 hover:text-red-700 transition-colors px-2 py-1 rounded hover:bg-red-50"
@@ -364,11 +367,6 @@ export default function DebtsPage() {
                                   >
                                     <Trash2 size={12} /> Void
                                   </button>
-                                ) : debt.paidAmount > 0 && (
-                                  <span className="text-[10px] text-stone-400 px-1" title="Cannot void: has partial payments">
-                                    No void
-                                  </span>
-                                )
                               )}
                               {debt.settlements.length > 0 && (
                                 <button className="text-stone-400 hover:text-stone-600 p-1">
@@ -505,6 +503,8 @@ export default function DebtsPage() {
         </div>
       )}
 
+      {voidResult && <VoidRefundNotice result={voidResult} onClose={() => setVoidResult(null)} />}
+
       {/* Void confirmation modal */}
       {voidingDebt && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
@@ -525,6 +525,7 @@ export default function DebtsPage() {
               <p>• Restore all items back to stock</p>
               <p>• Mark the transaction as voided</p>
             </div>
+            <PaidOnSaleWarning amount={voidingDebt.paidAmount} />
             <div className="mb-4">
               <label className="label">Reason for voiding</label>
               <input className="input" placeholder="e.g. Wrong customer, wrong item…"
