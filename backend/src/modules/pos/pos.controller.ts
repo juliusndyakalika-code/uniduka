@@ -5,6 +5,7 @@ import { prisma } from '../../core/prisma';
 import { io } from '../../app';
 import * as R from '../../utils/response';
 import * as tz from '../../utils/tz';
+import { logger } from '../../utils/logger';
 
 const shop = (req: AuthRequest) => req.user!.shopId!;
 
@@ -120,22 +121,31 @@ export async function createTransaction(req: AuthRequest, res: Response) {
     // Deduct stock — FIFO across inventory rows so multi-row products
     // don't get decremented once per row (which caused negative stock).
     for (const item of txItems) {
-      await db.stockMovement.create({ data: { shopId: shop(req), productId: item.productId, type: 'SALE', quantity: -item.quantity, reference: sale.id, userId: req.user!.sub, ...(backdatedTo && { createdAt: backdatedTo }) } });
       let remaining = item.quantity;
       const rows = await db.inventoryItem.findMany({
         where: { shopId: shop(req), productId: item.productId },
         orderBy: { createdAt: 'asc' },
       });
+      // Which rows the stock came from, so a void or refund can put it back
+      // into the same rows.
+      const taken = new Map<string, number>();
       for (const row of rows) {
         if (remaining <= 0) break;
+        // A row already at or below zero has nothing to give. Taking a
+        // negative amount from it would add stock and grow what is left.
+        if (row.quantity <= 0) continue;
         const take = Math.min(row.quantity, remaining);
         await db.inventoryItem.update({ where: { id: row.id }, data: { quantity: { decrement: take } } });
+        taken.set(row.id, (taken.get(row.id) ?? 0) + take);
         remaining -= take;
       }
       // Allow oversell: deduct any leftover from the first row (goes negative)
       if (remaining > 0 && rows.length > 0) {
         await db.inventoryItem.update({ where: { id: rows[0].id }, data: { quantity: { decrement: remaining } } });
+        taken.set(rows[0].id, (taken.get(rows[0].id) ?? 0) + remaining);
       }
+      const allocations: StockAllocation[] = [...taken].map(([inventoryItemId, quantity]) => ({ inventoryItemId, quantity }));
+      await db.stockMovement.create({ data: { shopId: shop(req), productId: item.productId, type: 'SALE', quantity: -item.quantity, reference: sale.id, userId: req.user!.sub, allocations: allocations as unknown as Prisma.InputJsonValue, ...(backdatedTo && { createdAt: backdatedTo }) } });
     }
 
     // Update customer spend
@@ -198,6 +208,8 @@ export async function listTransactions(req: AuthRequest, res: Response) {
         payments: true,
         customer: { select: { fullName: true } },
         cashier: { select: { fullName: true } },
+        refund: { select: { id: true, receiptNo: true, createdAt: true } },
+        refundOf: { select: { id: true, receiptNo: true, createdAt: true } },
       },
       orderBy: { createdAt: 'desc' },
       skip, take: Number(limit),
@@ -236,61 +248,204 @@ export async function listTransactions(req: AuthRequest, res: Response) {
 export async function getTransaction(req: AuthRequest, res: Response) {
   const tx = await prisma.transaction.findFirst({
     where: { id: req.params.id, shopId: shop(req) },
-    include: { items: { include: { product: { select: { name: true } } } }, payments: true, customer: true },
+    include: {
+      items: { include: { product: { select: { name: true } } } }, payments: true, customer: true,
+      refund: { select: { id: true, receiptNo: true, createdAt: true } },
+      refundOf: { select: { id: true, receiptNo: true, createdAt: true } },
+    },
   });
   if (!tx) return R.notFound(res);
   return R.ok(res, tx);
 }
 
-export async function voidTransaction(req: AuthRequest, res: Response) {
-  const { reason } = req.body;
-  const tx = await prisma.transaction.findFirst({ where: { id: req.params.id, shopId: shop(req), status: 'COMPLETED' }, include: { items: true, payments: true } });
-  if (!tx) return R.notFound(res, 'Transaction not found or already voided');
-  // Only block void when the transaction is a credit/debt sale that has already
-  // had partial cash/mobile payments recorded against it. A fully-paid cash or
-  // mobile-money transaction must always be voidable.
-  const isDebtSale = tx.payments.some(p => p.method === 'DEBIT');
-  if (isDebtSale) {
-    const amountSettled = tx.payments.filter(p => p.method !== 'DEBIT').reduce((s, p) => s + p.amount, 0);
-    if (amountSettled > 0) return R.badRequest(res, 'Cannot void: this debt has partial payments recorded. Reverse those payments first.');
+type StockAllocation = { inventoryItemId: string; quantity: number };
+type Db = Prisma.TransactionClient;
+type SaleWithLines = Prisma.TransactionGetPayload<{ include: { items: true; payments: true } }>;
+
+class NotAllowed extends Error {}
+
+/**
+ * Money actually taken on a sale, by method. DEBIT is the marker for an
+ * unpaid balance, not money. Cash can be over-tendered for change, so the
+ * cash stored on a fully paid sale may exceed the total: never count more than
+ * the sale was worth, and take any excess off the cash line.
+ */
+function moneyTaken(tx: SaleWithLines) {
+  const tenders = tx.payments.filter(p => p.method !== 'DEBIT' && p.amount > 0);
+  const taken = tenders.reduce((s, p) => s + p.amount, 0);
+  const total = Math.max(0, Math.min(taken, tx.total));
+  let excess = taken - total;
+  const byMethod = new Map<string, number>();
+  for (const p of [...tenders].sort((a, b) => (a.method === 'CASH' ? -1 : 0) - (b.method === 'CASH' ? -1 : 0))) {
+    let amt = p.amount;
+    if (p.method === 'CASH' && excess > 0) { const cut = Math.min(excess, amt); amt -= cut; excess -= cut; }
+    if (amt > 0) byMethod.set(p.method, (byMethod.get(p.method) ?? 0) + amt);
   }
-  await prisma.transaction.update({ where: { id: tx.id }, data: { status: 'VOIDED', note: reason } });
-  for (const item of tx.items) {
-    // Log the stock movement
-    await prisma.stockMovement.create({
-      data: { shopId: shop(req), productId: item.productId, type: 'RETURN', quantity: item.quantity, reference: tx.id, note: `Void: ${reason || 'No reason'}`, userId: req.user!.sub },
-    });
-    // Restore stock to the first inventory row only (mirrors FIFO deduction)
-    const firstRow = await prisma.inventoryItem.findFirst({
-      where: { shopId: shop(req), productId: item.productId },
-      orderBy: { createdAt: 'asc' },
-    });
-    if (firstRow) {
-      await prisma.inventoryItem.update({ where: { id: firstRow.id }, data: { quantity: { increment: item.quantity } } });
-    }
-  }
-  return R.ok(res, { message: 'Transaction voided and stock restored' });
+  return { total, breakdown: [...byMethod].map(([method, amount]) => ({ method, amount })) };
 }
 
-export async function refundTransaction(req: AuthRequest, res: Response) {
-  const tx = await prisma.transaction.findFirst({ where: { id: req.params.id, shopId: shop(req) }, include: { items: true, payments: true } });
-  if (!tx) return R.notFound(res);
-  const refund = await prisma.transaction.create({
-    data: {
-      shopId: shop(req), cashierId: req.user!.sub, type: 'RETURN', status: 'COMPLETED',
-      subtotal: -tx.subtotal, taxAmount: -tx.taxAmount, total: -tx.total, discountAmount: 0,
-      receiptNo: receiptNo(), note: `Refund of ${tx.receiptNo}`,
-      items: { create: tx.items.map(i => ({
-        productId: i.productId, name: i.name, quantity: -i.quantity,
-        unitLabel: i.unitLabel, unitPrice: i.unitPrice, discountPct: i.discountPct,
-        taxAmount: -i.taxAmount, lineTotal: -i.lineTotal,
-        modifiers: i.modifiers ?? undefined, notes: i.notes,
-      })) },
-      payments: { create: tx.payments.map(p => ({ method: p.method, amount: -p.amount, reference: `REFUND-${p.reference || tx.id}` })) },
-    },
+/**
+ * Put a sale's stock back into the inventory rows it came from, using the
+ * allocations recorded at sale time. Sales made before allocations were
+ * recorded, or whose row has since been deleted, fall back to the product's
+ * oldest row, which is what every void did before.
+ */
+async function restoreSaleStock(db: Db, shopId: string, tx: SaleWithLines, userId: string, note: string) {
+  const saleMovements = await db.stockMovement.findMany({
+    where: { shopId, reference: tx.id, type: 'SALE' },
+    select: { productId: true, allocations: true },
   });
-  await prisma.transaction.update({ where: { id: tx.id }, data: { status: 'REFUNDED' } });
-  return R.created(res, refund);
+  // Rows to return to, per product, from every sale movement of this sale.
+  const recorded = new Map<string, StockAllocation[]>();
+  for (const m of saleMovements) {
+    const list = Array.isArray(m.allocations) ? (m.allocations as unknown as StockAllocation[]) : [];
+    if (list.length) recorded.set(m.productId, [...(recorded.get(m.productId) ?? []), ...list]);
+  }
+
+  // Total to return per product, from the sale lines themselves.
+  const perProduct = new Map<string, number>();
+  for (const item of tx.items) perProduct.set(item.productId, (perProduct.get(item.productId) ?? 0) + item.quantity);
+
+  for (const [productId, quantity] of perProduct) {
+    await db.stockMovement.create({
+      data: { shopId, productId, type: 'RETURN', quantity, reference: tx.id, note, userId },
+    });
+
+    let remaining = quantity;
+    for (const a of recorded.get(productId) ?? []) {
+      if (remaining <= 0) break;
+      const back = Math.min(a.quantity, remaining);
+      const done = await db.inventoryItem.updateMany({ where: { id: a.inventoryItemId, shopId }, data: { quantity: { increment: back } } });
+      if (done.count === 1) remaining -= back;
+    }
+    if (remaining > 0) {
+      const firstRow = await db.inventoryItem.findFirst({ where: { shopId, productId }, orderBy: { createdAt: 'asc' } });
+      if (firstRow) await db.inventoryItem.update({ where: { id: firstRow.id }, data: { quantity: { increment: remaining } } });
+    }
+  }
+}
+
+/** Undo what a sale added to the customer's record. */
+async function reverseCustomerSpend(db: Db, tx: SaleWithLines) {
+  if (!tx.customerId) return;
+  const c = await db.customer.findUnique({ where: { id: tx.customerId }, select: { totalSpend: true, visitCount: true } });
+  if (!c) return;
+  await db.customer.update({
+    where: { id: tx.customerId },
+    data: { totalSpend: Math.max(0, c.totalSpend - tx.total), visitCount: Math.max(0, c.visitCount - 1) },
+  });
+}
+
+/**
+ * Void a completed sale: for a mistake at the till. The sale is cancelled as
+ * if it never happened (voided sales drop out of every report), its stock
+ * goes back and it comes off the customer's spend, all in one database
+ * transaction. Owner only.
+ *
+ * Money already taken on the sale is reported back so the owner can hand it
+ * back, or take it as payment when the corrected sale is rung up again.
+ */
+export async function voidTransaction(req: AuthRequest, res: Response) {
+  if (req.user!.role !== 'ACCOUNT_OWNER') return R.forbidden(res, 'Only the owner can void a sale.');
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (!reason) return R.badRequest(res, 'A reason is required to void a sale.');
+
+  const tx = await prisma.transaction.findFirst({
+    where: { id: req.params.id, shopId: shop(req), status: 'COMPLETED' },
+    include: { items: true, payments: true, refund: { select: { receiptNo: true } } },
+  });
+  if (!tx) return R.notFound(res, 'Transaction not found or already voided');
+  if (tx.type !== 'SALE') return R.badRequest(res, 'Only a sale can be voided. A refund cannot be undone.');
+  if (tx.refund) return R.badRequest(res, `This sale was already refunded (${tx.refund.receiptNo}) and cannot be voided.`);
+
+  const refund = moneyTaken(tx);
+  const note = [
+    reason,
+    refund.total > 0 ? `Refund due ${refund.total}: ${refund.breakdown.map(r => `${r.method} ${r.amount}`).join(', ')}` : null,
+  ].filter(Boolean).join(' | ');
+
+  try {
+    await prisma.$transaction(async (db) => {
+      // Conditional on COMPLETED so two people voiding at once cannot both
+      // restore the stock.
+      const marked = await db.transaction.updateMany({ where: { id: tx.id, status: 'COMPLETED' }, data: { status: 'VOIDED', note } });
+      if (marked.count !== 1) throw new NotAllowed('Transaction not found or already voided');
+      await restoreSaleStock(db, shop(req), tx, req.user!.sub, `Void: ${reason}`);
+      await reverseCustomerSpend(db, tx);
+    }, { timeout: 15_000 });
+  } catch (e) {
+    if (e instanceof NotAllowed) return R.notFound(res, e.message);
+    // Nothing was written: the database transaction rolled back as a whole.
+    logger.error('Void failed', { transactionId: tx.id, error: (e as Error).message });
+    return R.serverError(res, 'Could not void the sale. Nothing was changed; please try again.');
+  }
+
+  return R.ok(res, {
+    message: refund.total > 0 ? 'Transaction voided and stock restored. Money taken on this sale must be handed back.' : 'Transaction voided and stock restored',
+    receiptNo: tx.receiptNo,
+    refundDue: refund.total,
+    refundBreakdown: refund.breakdown,
+  });
+}
+
+/**
+ * Refund a completed sale in full: for goods brought back after the sale.
+ * Unlike a void, the sale stays on the day it was made and a RETURN
+ * transaction with negative amounts is recorded today, linked to it, so each
+ * day's figures stay true to what happened that day. Stock goes back to the
+ * rows it came from, the sale comes off the customer's spend, and on a debt
+ * sale the unpaid balance is cancelled. Only money actually taken is paid
+ * back, by the method it was taken. Owner only; one refund per sale.
+ */
+export async function refundTransaction(req: AuthRequest, res: Response) {
+  if (req.user!.role !== 'ACCOUNT_OWNER') return R.forbidden(res, 'Only the owner can refund a sale.');
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (!reason) return R.badRequest(res, 'A reason is required to refund a sale.');
+
+  const tx = await prisma.transaction.findFirst({
+    where: { id: req.params.id, shopId: shop(req) },
+    include: { items: true, payments: true, refund: { select: { receiptNo: true } } },
+  });
+  if (!tx) return R.notFound(res);
+  if (tx.type !== 'SALE') return R.badRequest(res, 'Only a sale can be refunded.');
+  if (tx.status !== 'COMPLETED') return R.badRequest(res, `This sale is ${tx.status.toLowerCase()} and cannot be refunded.`);
+  if (tx.refund) return R.badRequest(res, `This sale was already refunded (${tx.refund.receiptNo}).`);
+
+  const paidBack = moneyTaken(tx);
+
+  let created;
+  try {
+    created = await prisma.$transaction(async (db) => {
+      const refund = await db.transaction.create({
+        data: {
+          shopId: shop(req), cashierId: req.user!.sub, customerId: tx.customerId, customerName: tx.customerName,
+          type: 'RETURN', status: 'COMPLETED', refundOfId: tx.id,
+          subtotal: -tx.subtotal, taxAmount: -tx.taxAmount, total: -tx.total, discountAmount: -tx.discountAmount,
+          receiptNo: receiptNo(), note: `Refund of ${tx.receiptNo}: ${reason}`,
+          items: { create: tx.items.map(i => ({
+            productId: i.productId, name: i.name, quantity: -i.quantity,
+            unitLabel: i.unitLabel, unitPrice: i.unitPrice, discountPct: i.discountPct,
+            taxAmount: -i.taxAmount, lineTotal: -i.lineTotal,
+            modifiers: i.modifiers ?? undefined, notes: i.notes,
+          })) },
+          // Money going back out. An unpaid debt balance is simply cancelled:
+          // nothing was received for it, so nothing is paid back.
+          payments: { create: paidBack.breakdown.map(p => ({ method: p.method as never, amount: -p.amount, reference: `REFUND-${tx.receiptNo}` })) },
+        },
+        include: { items: true, payments: true },
+      });
+      await restoreSaleStock(db, shop(req), tx, req.user!.sub, `Refund of ${tx.receiptNo}: ${reason}`);
+      await reverseCustomerSpend(db, tx);
+      return refund;
+    }, { timeout: 15_000 });
+  } catch (e) {
+    // refundOfId is unique: two refunds of the same sale at once — one wins.
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') return R.badRequest(res, 'This sale was already refunded.');
+    logger.error('Refund failed', { transactionId: tx.id, error: (e as Error).message });
+    return R.serverError(res, 'Could not refund the sale. Nothing was changed; please try again.');
+  }
+
+  return R.created(res, { ...created, refundDue: paidBack.total, refundBreakdown: paidBack.breakdown, originalReceiptNo: tx.receiptNo });
 }
 
 export async function listRegisters(req: AuthRequest, res: Response) {
@@ -331,6 +486,8 @@ export async function listDebts(req: AuthRequest, res: Response) {
       shopId: shop(req),
       status: 'COMPLETED',
       payments: { some: { method: 'DEBIT' } },
+      // A refunded sale's unpaid balance was cancelled by the refund.
+      refund: { is: null },
     },
     include: {
       payments: true,
@@ -354,9 +511,10 @@ export async function settleDebt(req: AuthRequest, res: Response) {
   const { amount, method = 'CASH', reference, providerName } = req.body;
   const tx = await prisma.transaction.findFirst({
     where: { id: req.params.id, shopId: shop(req), status: 'COMPLETED' },
-    include: { payments: true },
+    include: { payments: true, refund: { select: { id: true } } },
   });
   if (!tx) return R.notFound(res, 'Transaction not found');
+  if (tx.refund) return R.badRequest(res, 'This sale was refunded; its balance is cancelled.');
   const alreadyPaid = tx.payments.filter(p => p.method !== 'DEBIT').reduce((s, p) => s + p.amount, 0);
   const remaining   = tx.total - alreadyPaid;
   if (remaining <= 0) return R.badRequest(res, 'Debt already fully paid');
