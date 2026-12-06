@@ -47,7 +47,8 @@ export async function dashboardStats(req: AuthRequest, res: Response) {
   const range = await dateRange(req);
   const [txAgg, txCount, customerCount, lowStockCount, topProducts] = await Promise.all([
     prisma.transaction.aggregate({ where: { shopId: shop(req), status: 'COMPLETED', createdAt: range }, _sum: { total: true, taxAmount: true, discountAmount: true } }),
-    prisma.transaction.count({ where: { shopId: shop(req), status: 'COMPLETED', createdAt: range } }),
+    // Refunds are RETURN transactions; they reduce revenue but are not sales.
+    prisma.transaction.count({ where: { shopId: shop(req), type: 'SALE', status: 'COMPLETED', createdAt: range } }),
     prisma.customer.count({ where: { shopId: shop(req), isActive: true } }),
     prisma.product.count({ where: { shopId: shop(req), isActive: true } }),
     prisma.transactionItem.groupBy({ by: ['productId', 'name'], where: { transaction: { shopId: shop(req), status: 'COMPLETED', createdAt: range } }, _sum: { quantity: true, lineTotal: true }, orderBy: { _sum: { lineTotal: 'desc' } }, take: 5 }),

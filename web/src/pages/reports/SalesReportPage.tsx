@@ -2,13 +2,13 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
-import { Download, TrendingUp, Users, Package, BarChart2, ChevronDown, ChevronRight, Printer, Trash2, Search, X } from 'lucide-react';
+import { Download, TrendingUp, Users, Package, BarChart2, ChevronDown, ChevronRight, Printer, Trash2, Search, X, RotateCcw } from 'lucide-react';
 import { downloadCsv } from '../../utils/exportCsv';
 import { printReceipt } from '../../utils/printReceipt';
 import api from '../../api/client';
 import { useAuthStore } from '../../store/authStore';
 import { useTranslation } from 'react-i18next';
-import VoidRefundNotice, { PaidOnSaleWarning, type VoidResult } from '../../components/pos/VoidRefundNotice';
+import VoidRefundNotice, { PaidOnSaleWarning, RefundWarning, type VoidResult } from '../../components/pos/VoidRefundNotice';
 import { useDataTable, TableSearch, SortableTh, TablePagination } from '../../components/ui/DataTable';
 
 const REPORT_TABS = [
@@ -51,8 +51,10 @@ interface ConsignmentProfitReport {
 interface TxItem { name: string; quantity: number; unitPrice: number; unitLabel: string; discountPct: number; lineTotal: number; costPrice: number; }
 interface Tx {
   id: string; receiptNo: string; total: number; subtotal: number; discountAmount: number;
-  createdAt: string; status: string;
+  createdAt: string; status: string; type?: 'SALE' | 'RETURN' | 'EXCHANGE';
   payments: { method: string; amount: number }[];
+  refund?: { id: string; receiptNo: string; createdAt: string } | null;
+  refundOf?: { id: string; receiptNo: string; createdAt: string } | null;
   items: TxItem[];
   customer?: { fullName: string } | null;
   customerName?: string;
@@ -131,15 +133,35 @@ function DayRow({ day, shopId, pmFilter, period, isHotel }: DayRowProps) {
   const [voidReason, setVoidReason]     = useState('');
   const [voidErr, setVoidErr]           = useState('');
   const [voidResult, setVoidResult]     = useState<VoidResult | null>(null);
+  const [refundingId, setRefundingId]   = useState<string | null>(null);
+  const [refundReason, setRefundReason] = useState('');
+  const [refundErr, setRefundErr]       = useState('');
+  const isOwner = useAuthStore(s => s.user?.role === 'ACCOUNT_OWNER');
   const qc = useQueryClient();
+
+  const { mutate: doRefund, isPending: refunding } = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
+      api.post(`/pos/transactions/${id}/refund`, { reason }),
+    onSuccess: (res) => {
+      setRefundingId(null); setRefundReason(''); setRefundErr('');
+      const data = res.data.data as { refundDue: number; refundBreakdown: VoidResult['refundBreakdown']; originalReceiptNo: string };
+      setVoidResult({ kind: 'refund', receiptNo: data.originalReceiptNo, refundDue: data.refundDue, refundBreakdown: data.refundBreakdown });
+      qc.invalidateQueries({ queryKey: ['day-txns'] });
+      qc.invalidateQueries({ queryKey: ['sales-report'] });
+      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['debts'] });
+    },
+    onError: (e: unknown) =>
+      setRefundErr((e as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Failed to refund'),
+  });
 
   const { mutate: doVoid, isPending: voiding } = useMutation({
     mutationFn: ({ id, reason }: { id: string; reason: string }) =>
-      api.post(`/pos/transactions/${id}/void`, { reason: reason || 'Voided from sales report' }),
+      api.post(`/pos/transactions/${id}/void`, { reason }),
     onSuccess: (res) => {
       setVoidingId(null); setVoidReason(''); setVoidErr('');
       const data = res.data.data as VoidResult;
-      if (data?.refundDue > 0) setVoidResult(data);
+      if (data?.refundDue > 0) setVoidResult({ ...data, kind: 'void' });
       qc.invalidateQueries({ queryKey: ['day-txns'] });
       qc.invalidateQueries({ queryKey: ['sales-report'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
@@ -335,6 +357,12 @@ function DayRow({ day, shopId, pmFilter, period, isHotel }: DayRowProps) {
                             {tx.status === 'VOIDED' && (
                               <span className="ml-1 text-[10px] bg-red-100 text-red-600 rounded px-1">VOID</span>
                             )}
+                            {tx.refund && (
+                              <span className="ml-1 text-[10px] bg-amber-100 text-amber-700 rounded px-1" title={`Refunded as ${tx.refund.receiptNo}`}>REFUNDED</span>
+                            )}
+                            {tx.type === 'RETURN' && (
+                              <span className="ml-1 text-[10px] bg-amber-100 text-amber-700 rounded px-1" title={tx.refundOf ? `Refund of ${tx.refundOf.receiptNo}` : 'Refund'}>REFUND</span>
+                            )}
                           </td>
                           <td className="py-2 pr-3 text-stone-500 whitespace-nowrap">
                             {new Date(tx.createdAt).toLocaleTimeString('en-TZ', { hour: '2-digit', minute: '2-digit' })}
@@ -373,14 +401,23 @@ function DayRow({ day, shopId, pmFilter, period, isHotel }: DayRowProps) {
                               >
                                 {loadingPrint === tx.id ? '…' : <Printer size={12} />}
                               </button>
-                              {tx.status !== 'VOIDED' && (
-                                <button
-                                  onClick={e => { e.stopPropagation(); setVoidingId(tx.id); setVoidReason(''); setVoidErr(''); }}
-                                  className="p-1 rounded text-stone-400 hover:text-red-600 hover:bg-red-50"
-                                  title="Void & restore stock"
-                                >
-                                  <Trash2 size={12} />
-                                </button>
+                              {isOwner && tx.status === 'COMPLETED' && (tx.type ?? 'SALE') === 'SALE' && !tx.refund && (
+                                <>
+                                  <button
+                                    onClick={e => { e.stopPropagation(); setRefundingId(tx.id); setRefundReason(''); setRefundErr(''); }}
+                                    className="p-1 rounded text-stone-400 hover:text-amber-600 hover:bg-amber-50"
+                                    title="Refund: goods brought back"
+                                  >
+                                    <RotateCcw size={12} />
+                                  </button>
+                                  <button
+                                    onClick={e => { e.stopPropagation(); setVoidingId(tx.id); setVoidReason(''); setVoidErr(''); }}
+                                    className="p-1 rounded text-stone-400 hover:text-red-600 hover:bg-red-50"
+                                    title="Void: cancel a mistake & restore stock"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </>
                               )}
                             </div>
                           </td>
@@ -411,6 +448,41 @@ function DayRow({ day, shopId, pmFilter, period, isHotel }: DayRowProps) {
 
                 {voidResult && <VoidRefundNotice result={voidResult} onClose={() => setVoidResult(null)} />}
 
+                {/* Refund confirmation modal */}
+                {refundingId && (() => {
+                  const rtx = txns.find(t => t.id === refundingId);
+                  return (
+                    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
+                      onClick={e => e.stopPropagation()}>
+                      <div className="card p-5 w-full max-w-xs">
+                        <div className="flex items-center justify-between mb-3">
+                          <h3 className="text-sm font-bold text-stone-900">Refund this sale?</h3>
+                          <button onClick={() => setRefundingId(null)} className="text-stone-400 hover:text-stone-700"><X size={16} /></button>
+                        </div>
+                        <p className="text-xs text-stone-500 mb-3">
+                          For goods the customer brought back. All items go back to stock. The sale stays on {rtx ? new Date(rtx.createdAt).toLocaleDateString('en-TZ') : 'its day'}; the refund is recorded today. Cannot be undone.
+                        </p>
+                        {rtx && <RefundWarning paid={paidOn(rtx)} total={rtx.total} />}
+                        <div className="mb-3">
+                          <label className="label">Reason for refund</label>
+                          <input className="input text-xs" placeholder="e.g. Damaged, wrong size"
+                            value={refundReason} onChange={e => setRefundReason(e.target.value)} autoFocus />
+                        </div>
+                        {refundErr && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded px-2 py-1.5 mb-3">{refundErr}</p>}
+                        <div className="flex gap-2">
+                          <button className="btn-secondary flex-1 text-xs" onClick={() => setRefundingId(null)}>{t('common.cancel')}</button>
+                          <button
+                            className="flex-1 text-xs py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-semibold disabled:opacity-50"
+                            disabled={refunding || !refundReason.trim()}
+                            onClick={() => doRefund({ id: refundingId, reason: refundReason.trim() })}>
+                            {refunding ? 'Refunding…' : 'Refund sale'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Void confirmation modal */}
                 {voidingId && (
                   <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
@@ -434,8 +506,8 @@ function DayRow({ day, shopId, pmFilter, period, isHotel }: DayRowProps) {
                         <button className="btn-secondary flex-1 text-xs" onClick={() => setVoidingId(null)}>{t('common.cancel')}</button>
                         <button
                           className="flex-1 text-xs py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-semibold disabled:opacity-50"
-                          disabled={voiding}
-                          onClick={() => doVoid({ id: voidingId, reason: voidReason })}>
+                          disabled={voiding || !voidReason.trim()}
+                          onClick={() => doVoid({ id: voidingId, reason: voidReason.trim() })}>
                           {voiding ? 'Voiding…' : 'Void & Restore Stock'}
                         </button>
                       </div>

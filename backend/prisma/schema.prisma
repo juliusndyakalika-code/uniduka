@@ -580,6 +580,10 @@ model StockMovement {
   reference String?
   note      String?
   batchNo   String?
+  // On a SALE: which inventory rows the stock came from,
+  // [{ inventoryItemId, quantity }], so a void or refund can put it back
+  // into the same rows (same batch, expiry and cost) rather than guessing.
+  allocations Json?
   createdAt DateTime     @default(now())
 
   @@map("stock_movements")
@@ -809,6 +813,13 @@ model Transaction {
   enteredAt    DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
+
+  // On a RETURN: the sale it refunds. Unique, so a sale can be refunded only
+  // once. The refunded sale keeps status COMPLETED so it still counts on the
+  // day it was made; the refund counts (negative) on the day it was given.
+  refundOfId String?      @unique
+  refundOf   Transaction? @relation("Refund", fields: [refundOfId], references: [id], onDelete: SetNull)
+  refund     Transaction? @relation("Refund")
 
   items    TransactionItem[]
   payments TransactionPayment[]
