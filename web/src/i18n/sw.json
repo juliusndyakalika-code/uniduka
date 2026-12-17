@@ -1346,6 +1346,25 @@
     "recordedFor": "Yaliyorekodiwa baadaye kwa {{day}}",
     "noneYet": "Bado hakuna kilichorekodiwa kwa siku hii.",
     "enteredOn": "Imeingizwa {{when}}",
-    "ownerOnly": "Mmiliki pekee ndiye anaweza kurekodi mauzo ya siku iliyopita."
+    "ownerOnly": "Mmiliki pekee ndiye anaweza kurekodi mauzo ya siku iliyopita.",
+    "mode": {
+      "full": "Imelipwa yote",
+      "part": "Imelipwa sehemu",
+      "credit": "Kwa mkopo"
+    },
+    "amountPaid": "Kiasi kilicholipwa",
+    "addPayment": "Ongeza malipo mengine",
+    "customerOptional": "Mteja (si lazima)",
+    "customerRequired": "Mteja (lazima, kwa sababu kuna deni)",
+    "searchCustomer": "Tafuta mteja kwa jina au simu…",
+    "newCustomer": "Ongeza \"{{name}}\" kama mteja mpya",
+    "customerName": "Jina la mteja",
+    "customerPhone": "Simu (si lazima)",
+    "addCustomer": "Ongeza mteja",
+    "changeCustomer": "Badilisha mteja",
+    "overpaid": "Kiasi kilicholipwa kinazidi jumla.",
+    "onCredit": "{{amount}} itarekodiwa kama deni la {{name}}, la kukusanya kwenye ukurasa wa Madeni.",
+    "needCustomer": "{{amount}} bado inadaiwa. Chagua mteja anayedaiwa.",
+    "owes": "anadaiwa {{amount}}"
   }
 }

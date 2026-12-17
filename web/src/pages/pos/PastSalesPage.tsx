@@ -2,9 +2,10 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { CalendarClock, Search, Plus, Minus, Trash2, Banknote, Smartphone, CreditCard, Lock } from 'lucide-react';
+import { CalendarClock, Search, Plus, Minus, Trash2, Banknote, Smartphone, CreditCard, Lock, UserPlus, X } from 'lucide-react';
 import api from '../../api/client';
 import { useAuthStore } from '../../store/authStore';
+import { toast, errorMessage } from '../../lib/toast';
 
 /**
  * Recording sales that were made on an earlier day and not entered then.
@@ -13,6 +14,9 @@ import { useAuthStore } from '../../store/authStore';
  * day a sale is going to. The day is chosen first and stays visible on every
  * part of the page. Owner only, up to seven days back; the server enforces
  * the same rules and marks each sale as entered later.
+ *
+ * A sale can be paid in full, part paid, or wholly on credit. Any balance
+ * needs a customer and goes to the Debts page dated to the day of the sale.
  */
 
 interface Product { id: string; name: string; sellingPrice: number; unit?: string | null; stock: number }
@@ -21,8 +25,13 @@ interface Tx {
   id: string; receiptNo: string; total: number; createdAt: string; enteredAt?: string | null;
   status: string; cashierName?: string | null;
   items: { name: string; quantity: number; unitLabel: string }[];
-  payments?: { method: string }[];
+  payments?: { method: string; amount: number }[];
+  customer?: { fullName: string } | null;
 }
+interface Customer { id: string; fullName: string; phone?: string | null }
+interface Tender { method: Method; amount: string }
+type Method = 'CASH' | 'MOBILE_MONEY' | 'CARD';
+type PayMode = 'full' | 'part' | 'credit';
 
 const METHODS = [
   { key: 'CASH', icon: Banknote },
@@ -31,6 +40,9 @@ const METHODS = [
 ] as const;
 
 const money = (n: number) => `TZS ${Math.round(n).toLocaleString('en-US')}`;
+/** What is still unpaid on a recorded sale (0 unless part of it was on credit). */
+const owed = (x: Tx) => (x.status === 'COMPLETED' && x.payments?.some(p => p.method === 'DEBIT')
+  ? Math.max(0, x.total - x.payments.filter(p => p.method !== 'DEBIT').reduce((s, p) => s + p.amount, 0)) : 0);
 const ymd = (d: Date) => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 
 export default function PastSalesPage() {
@@ -52,7 +64,12 @@ export default function PastSalesPage() {
   const chosen = days.find(d => d.value === day)!;
   const [q, setQ] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
-  const [method, setMethod] = useState<(typeof METHODS)[number]['key']>('CASH');
+  const [mode, setMode] = useState<PayMode>('full');
+  const [method, setMethod] = useState<Method>('CASH');
+  const [tenders, setTenders] = useState<Tender[]>([{ method: 'CASH', amount: '' }]);
+  const [customer, setCustomer] = useState<Customer | null>(null);
+  const [cq, setCq] = useState('');
+  const [newCust, setNewCust] = useState<{ name: string; phone: string } | null>(null);
   const [note, setNote] = useState('');
 
   const { data: found = [] } = useQuery<Product[]>({
@@ -68,7 +85,33 @@ export default function PastSalesPage() {
       .then(r => (r.data.data as Tx[]).filter(x => x.enteredAt)),
   });
 
+  const { data: customers = [] } = useQuery<Customer[]>({
+    queryKey: ['past-sales-customers', cq],
+    queryFn: () => api.get('/crm', { params: { search: cq, limit: 8 } }).then(r => r.data.data),
+    enabled: !customer && cq.trim().length >= 1,
+    staleTime: 30_000,
+  });
+
   const total = lines.reduce((s, l) => s + l.qty * l.price, 0);
+  const paid = mode === 'full' ? total
+    : mode === 'credit' ? 0
+    : tenders.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+  const balance = Math.max(0, total - paid);
+  const overpaid = paid > total;
+  const needsCustomer = lines.length > 0 && balance > 0 && !customer;
+
+  const setTender = (i: number, patch: Partial<Tender>) =>
+    setTenders(ts => ts.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+
+  const addCustomer = useMutation({
+    mutationFn: () => api.post('/crm', { fullName: newCust!.name.trim(), phone: newCust!.phone.trim() || undefined }),
+    meta: { silent: true, silentError: true },
+    onSuccess: (r) => {
+      setCustomer(r.data.data as Customer); setNewCust(null); setCq('');
+      qc.invalidateQueries({ queryKey: ['customers'] });
+    },
+    onError: (e) => toast.error(errorMessage(e) ?? t('toast.failed')),
+  });
 
   const add = (p: Product) => {
     setLines(ls => {
@@ -85,12 +128,24 @@ export default function PastSalesPage() {
     mutationFn: () => api.post('/pos/transactions', {
       saleDate: day,
       items: lines.map(l => ({ productId: l.productId, quantity: l.qty, unitPrice: l.price, unitLabel: l.unit })),
-      payments: [{ method, amount: total }],
+      // A balance is booked as credit with a DEBIT line of 0, as the till does.
+      payments: [
+        ...(mode === 'full' ? [{ method, amount: total }]
+          : mode === 'part' ? tenders.filter(x => Number(x.amount) > 0).map(x => ({ method: x.method, amount: Number(x.amount) }))
+          : []),
+        ...(balance > 0 ? [{ method: 'DEBIT', amount: 0 }] : []),
+      ],
+      customerId: customer?.id,
       note: note.trim() || undefined,
     }),
     meta: { success: t('pastSales.saved', { day: chosen.long }) },
     onSuccess: () => {
-      setLines([]); setNote('');
+      // Back to a plain paid sale with no customer, so one person's debt is
+      // never carried onto the next sale.
+      setLines([]); setNote(''); setMode('full'); setCustomer(null); setCq(''); setNewCust(null);
+      setTenders([{ method: 'CASH', amount: '' }]);
+      qc.invalidateQueries({ queryKey: ['debts'] });
+      qc.invalidateQueries({ queryKey: ['attention'] });
       qc.invalidateQueries({ queryKey: ['past-sales-recorded', day] });
       qc.invalidateQueries({ queryKey: ['products'] });
     },
@@ -106,7 +161,8 @@ export default function PastSalesPage() {
     );
   }
 
-  const valid = lines.length > 0 && lines.every(l => l.qty > 0 && l.price > 0);
+  const valid = lines.length > 0 && lines.every(l => l.qty > 0 && l.price > 0)
+    && !overpaid && !needsCustomer && (mode !== 'part' || paid > 0);
 
   return (
     <div className="space-y-5 max-w-4xl">
@@ -207,15 +263,101 @@ export default function PastSalesPage() {
       {/* 3. Payment and save */}
       <section className="card p-4 sm:p-5 space-y-3">
         <p className="text-xs font-bold uppercase tracking-widest text-stone-500">{t('pastSales.howPaid')}</p>
-        <div className="flex flex-wrap gap-2">
-          {METHODS.map(({ key, icon: Icon }) => (
-            <button key={key} onClick={() => setMethod(key)} aria-pressed={method === key}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm border ${
-                method === key ? 'border-primary-600 bg-primary-50 text-primary-800 font-semibold' : 'border-stone-200 text-stone-600'}`}>
-              <Icon size={15} /> {t(`pastSales.method.${key}`)}
+        <div className="inline-flex flex-wrap rounded-xl bg-stone-200/60 p-1 text-sm font-semibold" role="radiogroup" aria-label={t('pastSales.howPaid')}>
+          {(['full', 'part', 'credit'] as const).map(m => (
+            <button key={m} role="radio" aria-checked={mode === m} onClick={() => setMode(m)}
+              className={`px-3.5 py-1.5 rounded-lg transition-colors ${mode === m ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500 hover:text-stone-800'}`}>
+              {t(`pastSales.mode.${m}`)}
             </button>
           ))}
         </div>
+
+        {mode === 'full' && (
+          <div className="flex flex-wrap gap-2">
+            {METHODS.map(({ key, icon: Icon }) => (
+              <button key={key} onClick={() => setMethod(key)} aria-pressed={method === key}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm border ${
+                  method === key ? 'border-primary-600 bg-primary-50 text-primary-800 font-semibold' : 'border-stone-200 text-stone-600'}`}>
+                <Icon size={15} /> {t(`pastSales.method.${key}`)}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {mode === 'part' && (
+          <div className="space-y-2">
+            {tenders.map((x, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <select className="input w-40 shrink-0" value={x.method} aria-label={t('pastSales.howPaid')}
+                  onChange={e => setTender(i, { method: e.target.value as Method })}>
+                  {METHODS.map(({ key }) => <option key={key} value={key}>{t(`pastSales.method.${key}`)}</option>)}
+                </select>
+                <input className="input tabular-nums min-w-0" inputMode="decimal" value={x.amount} aria-label={t('pastSales.amountPaid')}
+                  placeholder={t('pastSales.amountPaid')} onChange={e => setTender(i, { amount: e.target.value.replace(/[^0-9.]/g, '') })} />
+                {tenders.length > 1 && (
+                  <button onClick={() => setTenders(ts => ts.filter((_, j) => j !== i))} aria-label={t('common.delete')}
+                    className="p-1.5 rounded-md text-stone-400 hover:text-red-600"><X size={14} /></button>
+                )}
+              </div>
+            ))}
+            <button onClick={() => setTenders(ts => [...ts, { method: 'MOBILE_MONEY', amount: '' }])}
+              className="flex items-center gap-1 text-xs font-semibold text-primary-700">
+              <Plus size={13} /> {t('pastSales.addPayment')}
+            </button>
+          </div>
+        )}
+
+        {/* Optional on a paid sale, required as soon as something is owed */}
+        <div>
+          <p className="text-xs font-semibold text-stone-600 mb-1.5">
+            {t(balance > 0 ? 'pastSales.customerRequired' : 'pastSales.customerOptional')}
+          </p>
+          {customer ? (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 px-3 py-2">
+              <span className="text-sm text-stone-900 truncate">{customer.fullName}{customer.phone ? <span className="text-stone-400"> · {customer.phone}</span> : null}</span>
+              <button onClick={() => setCustomer(null)} aria-label={t('pastSales.changeCustomer')} className="p-1 text-stone-400 hover:text-stone-700"><X size={14} /></button>
+            </div>
+          ) : newCust ? (
+            <div className="flex flex-wrap gap-2">
+              <input className="input flex-1 min-w-[9rem]" autoFocus value={newCust.name} placeholder={t('pastSales.customerName')} aria-label={t('pastSales.customerName')}
+                onChange={e => setNewCust({ ...newCust, name: e.target.value })} />
+              <input className="input flex-1 min-w-[9rem]" inputMode="tel" value={newCust.phone} placeholder={t('pastSales.customerPhone')} aria-label={t('pastSales.customerPhone')}
+                onChange={e => setNewCust({ ...newCust, phone: e.target.value })} />
+              <button className="btn-secondary" disabled={!newCust.name.trim() || addCustomer.isPending} onClick={() => addCustomer.mutate()}>{t('pastSales.addCustomer')}</button>
+              <button onClick={() => setNewCust(null)} aria-label={t('common.cancel')} className="p-2 text-stone-400"><X size={14} /></button>
+            </div>
+          ) : (
+            <>
+              <input className="input" value={cq} onChange={e => setCq(e.target.value)}
+                placeholder={t('pastSales.searchCustomer')} aria-label={t('pastSales.searchCustomer')} />
+              {cq.trim() && (
+                <ul className="mt-1 rounded-xl border border-stone-200 p-1 max-h-56 overflow-y-auto" data-customers>
+                  {customers.map(c => (
+                    <li key={c.id}>
+                      <button onClick={() => { setCustomer(c); setCq(''); }} className="w-full flex justify-between gap-3 px-3 py-2 rounded-lg text-left text-sm hover:bg-stone-100">
+                        <span className="truncate text-stone-800">{c.fullName}</span><span className="text-xs text-stone-400 shrink-0">{c.phone}</span>
+                      </button>
+                    </li>
+                  ))}
+                  <li>
+                    <button onClick={() => setNewCust({ name: cq.trim(), phone: '' })} className="w-full flex items-center gap-1.5 px-3 py-2 rounded-lg text-left text-sm font-semibold text-primary-700 hover:bg-stone-100">
+                      <UserPlus size={14} /> {t('pastSales.newCustomer', { name: cq.trim() })}
+                    </button>
+                  </li>
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+
+        {overpaid && <p className="text-[12px] text-red-600" role="alert">{t('pastSales.overpaid')}</p>}
+        {lines.length > 0 && balance > 0 && (
+          <p className="text-[12px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2" role="status">
+            {customer
+              ? t('pastSales.onCredit', { amount: money(balance), name: customer.fullName })
+              : t('pastSales.needCustomer', { amount: money(balance) })}
+          </p>
+        )}
         <input className="input" value={note} onChange={e => setNote(e.target.value)} maxLength={200}
           placeholder={t('pastSales.note')} aria-label={t('pastSales.note')} />
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -247,7 +389,10 @@ export default function PastSalesPage() {
                     {x.cashierName ? ` · ${x.cashierName}` : ''}
                   </p>
                 </div>
-                <span className="font-semibold tabular-nums text-stone-900 shrink-0">{money(x.total)}</span>
+                <span className="shrink-0 text-right">
+                  <span className="block font-semibold tabular-nums text-stone-900">{money(x.total)}</span>
+                  {owed(x) > 0 && <span className="block text-[11px] text-amber-700 tabular-nums">{t('pastSales.owes', { amount: money(owed(x)) })}</span>}
+                </span>
               </li>
             ))}
           </ul>

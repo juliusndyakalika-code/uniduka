@@ -113,7 +113,11 @@ export async function createTransaction(req: AuthRequest, res: Response) {
         subtotal, discountAmount, taxAmount, total,
         receiptNo: receiptNo(), status: 'COMPLETED', type: 'SALE',
         items: { create: txItems },
-        payments: { create: paymentsToSave.map((p: { method: string; amount: number; reference?: string; providerName?: string }) => ({ method: p.method as never, amount: p.amount, reference: p.reference, providerName: p.providerName })) },
+        payments: { create: paymentsToSave.map((p: { method: string; amount: number; reference?: string; providerName?: string }) => ({
+          method: p.method as never, amount: p.amount, reference: p.reference, providerName: p.providerName,
+          // Money taken that day, not today: the Debts page lists each payment's date.
+          ...(backdatedTo && { createdAt: backdatedTo }),
+        })) },
       },
       include: { items: true, payments: true, customer: true },
     });

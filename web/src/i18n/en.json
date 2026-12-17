@@ -1346,6 +1346,25 @@
     "recordedFor": "Recorded later for {{day}}",
     "noneYet": "Nothing recorded for this day yet.",
     "enteredOn": "Entered {{when}}",
-    "ownerOnly": "Only the owner can record sales for an earlier day."
+    "ownerOnly": "Only the owner can record sales for an earlier day.",
+    "mode": {
+      "full": "Paid in full",
+      "part": "Part paid",
+      "credit": "On credit"
+    },
+    "amountPaid": "Amount paid",
+    "addPayment": "Add another payment",
+    "customerOptional": "Customer (optional)",
+    "customerRequired": "Customer (required, because money is owed)",
+    "searchCustomer": "Search customer by name or phone…",
+    "newCustomer": "Add \"{{name}}\" as a new customer",
+    "customerName": "Customer name",
+    "customerPhone": "Phone (optional)",
+    "addCustomer": "Add customer",
+    "changeCustomer": "Change customer",
+    "overpaid": "The amount paid is more than the total.",
+    "onCredit": "{{amount}} will be recorded as a debt for {{name}}, to collect on the Debts page.",
+    "needCustomer": "{{amount}} is still owed. Choose the customer who owes it.",
+    "owes": "owes {{amount}}"
   }
 }
