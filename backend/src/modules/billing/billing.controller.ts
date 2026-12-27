@@ -149,6 +149,10 @@ export async function startPayment(req: AuthRequest, res: Response) {
   });
 
   if (!result.ok) {
+    // Logged so it reaches the admin Errors page. Only the payer used to see
+    // SplashPay's reason, which left an owner's "it won't go through" with
+    // nothing to check against (a refused start answers 400 and logged none).
+    logger.error(`SplashPay refused to start payment ${reference} for account ${account.id}: ${result.code ?? 'INITIATE_FAILED'} ${result.message ?? ''}`.trim());
     await prisma.subscriptionPayment.update({
       where: { id: payment.id },
       data: { status: 'FAILED', failureReason: result.code ?? 'INITIATE_FAILED' },
